@@ -1,0 +1,19 @@
+{
+  "categories": [
+    "Security",
+    "Code quality"
+  ],
+  "display_name": "OpenAudit AgentGate Static Review",
+  "keywords": [
+    "mcp-security",
+    "owasp-mcp",
+    "ai-agent-security",
+    "tool-poisoning",
+    "sarif",
+    "claude-mcp",
+    "langgraph-security",
+    "ci-security-gate"
+  ],
+  "name": "openaudit-agentgate-action",
+  "status": "Listing metadata. Keywords do not assert compliance or integrations."
+}
