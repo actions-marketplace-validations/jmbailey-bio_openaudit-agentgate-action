@@ -12,6 +12,45 @@ from oa_agentgate.comment import Pull, GitHub, checked, write_one, summary
 from oa_agentgate.safety import encoded, strict, read_at, require
 
 
+# Only this fixed, untracked documentation link can appear below a scan.
+OFFER = (
+    "[AgentGate · Compare tiers for signed baseline policies]"
+    "(https://github.com/jmbailey-bio/openaudit-agentgate/blob/main/PROCUREMENT.md)"
+)
+
+
+def suppress_offer():
+    """Discard both keys before scanning. Free never validates a license."""
+    supplied = bool(os.environ.pop("OPENAUDIT_LICENSE_KEY", ""))
+    legacy = bool(os.environ.pop("POLAR_LICENSE_KEY", ""))
+    quiet = any(os.getenv(name, "").strip().lower() == "true"
+                for name in ("OPENAUDIT_QUIET", "OA_QUIET", "OA_PAID_CONTEXT"))
+    return supplied or legacy or quiet
+
+
+def append_summary(report, suppress):
+    """Offer only on a completed assessment. Summary I/O cannot set the gate."""
+    path = os.getenv("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    try:
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(path, flags, 0o600), "ab") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+                raise OSError
+            data = (report.rstrip("\n") + "\n").encode("utf-8")
+            remaining = (1 << 20) - info.st_size
+            if len(data) > remaining:
+                raise OSError
+            note = ("\n" + OFFER + "\n").encode("utf-8")
+            if not suppress and len(data) + len(note) <= remaining:
+                data += note
+            stream.write(data)
+    except (OSError, UnicodeError):
+        print("::warning::Step summary unavailable. Check the scan outputs.")
+
+
 def output(key, value):
     value = str(value)
     require(value.isprintable() and len(value) < 4096 and '\n' not in value and '\r' not in value)
@@ -31,7 +70,7 @@ def scan():
     require(os.environ['GITHUB_ACTIONS'] == 'true')
     if os.environ['GITHUB_EVENT_NAME'] == 'pull_request_target':
         raise ValueError('Unsupported event')
-    licensed = bool(os.environ.pop('POLAR_LICENSE_KEY','')) or os.getenv('OA_PAID_CONTEXT') == 'true'
+    suppress = suppress_offer()
     require('OA_REPORT_TOKEN' not in os.environ)
     result = scanner.scan()
     projection = checked(summary(result))
@@ -43,18 +82,18 @@ def scan():
             'pr': os.getenv('OA_PR',''), 'run': os.environ['GITHUB_RUN_ID'], 'attempt':os.environ['GITHUB_RUN_ATTEMPT']}
     with (run/'section.json').open('xb') as f:
         f.write(encoded(info))
-    if os.getenv('GITHUB_STEP_SUMMARY'):
-        with open(os.environ['GITHUB_STEP_SUMMARY'],'a', encoding='utf-8') as f:
-            f.write(result.markdown(licensed=licensed)+'\n')
+    # Ask for findings only so the CLI pricing note cannot duplicate this footer.
+    append_summary(result.markdown(licensed=True), suppress)
     for key,value in (('sarif',report), ('result_dir',run.name), ('grade',result.grade),
                       ('gate','fail' if result.blocked() else 'pass'),
                       ('findings',len(result.rows)), ('blocking',result.blocked()),
                       ('eligible',str(Pull.checked(os.environ) is not None).lower()),
-                      ('suppress',str(licensed).lower())):
+                      ('suppress',str(suppress).lower())):
         output(key,value)
 
 
 def comment():
+    suppress = suppress_offer()
     pull = Pull.checked(os.environ)
     token = os.environ.pop('OA_REPORT_TOKEN','')
     if pull is None or not token:
@@ -74,7 +113,7 @@ def comment():
             'run':os.environ['GITHUB_RUN_ID'], 'attempt':os.environ['GITHUB_RUN_ATTEMPT']})
     try:
         require(os.environ['OA_SUPPRESS'] in ('true', 'false'))
-        result = write_one(pull, section, os.environ['OA_SUPPRESS'] == 'true',
+        result = write_one(pull, section, suppress or os.environ['OA_SUPPRESS'] == 'true',
                            GitHub(pull, token), use_plans=True)
         print('PR feedback '+result)
     except PermissionError:
